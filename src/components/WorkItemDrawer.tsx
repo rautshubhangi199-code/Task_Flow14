@@ -4,9 +4,11 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import {
   ArrowDownUp,
   Bot,
+  Calendar,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
   Code2,
   Copy,
   ExternalLink,
@@ -17,8 +19,12 @@ import {
   Lock,
   MoreHorizontal,
   Plus,
+  Redo2,
+  Settings,
   Share2,
   Sparkles,
+  Type,
+  Undo2,
   X,
   Zap,
 } from 'lucide-react'
@@ -106,8 +112,14 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
   const [linkTarget, setLinkTarget] = useState('')
   const [logOpen, setLogOpen] = useState(false)
   const [logTime, setLogTime] = useState('')
+  const [logRemaining, setLogRemaining] = useState('')
   const [logDate, setLogDate] = useState(todayStr())
+  const [logClock, setLogClock] = useState(() => {
+    const n = new Date()
+    return `${String(n.getHours()).padStart(2, '0')}:${String(n.getMinutes()).padStart(2, '0')}`
+  })
   const [logDesc, setLogDesc] = useState('')
+  const [remainingTouched, setRemainingTouched] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteQ, setPaletteQ] = useState('')
   const [voted, setVoted] = useState(false)
@@ -122,6 +134,7 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
   const [activePriorityMenu, setActivePriorityMenu] = useState<string | null>(null)
   const [activeAssigneeMenu, setActiveAssigneeMenu] = useState<string | null>(null)
   const drawerRef = useRef<HTMLDivElement>(null)
+  const openTimeTrackingRef = useRef<() => void>(() => {})
   const commentRef = useRef<HTMLTextAreaElement>(null)
   const [activityView, setActivityView] = useState<'comments' | 'all' | 'history' | 'worklog'>('comments')
   const [commentDraft, setCommentDraft] = useState('')
@@ -155,7 +168,7 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
         const tag = (e.target as HTMLElement)?.tagName
         if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) return
         e.preventDefault()
-        setLogOpen(true)
+        openTimeTrackingRef.current()
       }
       if (e.key.toLowerCase() === 'm' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const tag = (e.target as HTMLElement)?.tagName
@@ -330,21 +343,54 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
     w.print()
   }
 
+  const loggedMins = logs.reduce((a, w) => a + w.minutes, 0)
+
+  const remainingFromEstimate = (spentMins = 0) => {
+    if (item.originalEstimate == null) return ''
+    const left = Math.max(0, item.originalEstimate - loggedMins - spentMins)
+    return left ? formatDuration(left) : '0m'
+  }
+
+  const openTimeTracking = () => {
+    const n = new Date()
+    setLogTime('')
+    setRemainingTouched(false)
+    setLogRemaining(remainingFromEstimate(0))
+    setLogDate(todayStr())
+    setLogClock(`${String(n.getHours()).padStart(2, '0')}:${String(n.getMinutes()).padStart(2, '0')}`)
+    setLogDesc('')
+    setLogOpen(true)
+  }
+  openTimeTrackingRef.current = openTimeTracking
+
+  const onSpentChange = (v: string) => {
+    setLogTime(v)
+    if (remainingTouched) return
+    const spent = parseDuration(v)
+    if (item.originalEstimate != null) setLogRemaining(remainingFromEstimate(spent ?? 0))
+    else if (spent != null) setLogRemaining(formatDuration(spent))
+  }
+
   const submitLog = () => {
     const mins = parseDuration(logTime)
     if (mins === null) {
       showToast('Enter time like 1h 30m')
       return
     }
+    if (!logDate) {
+      showToast('Date started is required')
+      return
+    }
     worklogService.add(item.id, logDate, mins, logDesc.trim())
     setLogOpen(false)
     setLogTime('')
     setLogDesc('')
+    setActivityView('worklog')
     showToast('Work logged')
   }
 
   const commands = [
-    { id: 'log', label: 'Log work', run: () => setLogOpen(true) },
+    { id: 'log', label: 'Log work', run: () => openTimeTracking() },
     { id: 'flag', label: flagged ? 'Remove flag' : 'Add flag', run: toggleFlag },
     { id: 'vote', label: voted ? 'Remove vote' : 'Add vote', run: () => { setVoted((v) => !v); showToast(voted ? 'Vote removed' : 'Vote added') } },
     { id: 'parent', label: 'Change parent', run: () => setMorePanel('parent') },
@@ -381,6 +427,14 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
           <span className="text-sm font-semibold text-slate-800">Jira work item</span>
         </div>
         <div className="flex items-center gap-1 text-slate-500">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+            title="Configure"
+            onClick={() => navigate(`/projects/${project?.key ?? 'CP'}/settings/work-types?type=${item.type}`)}
+          >
+            <Settings size={14} /> Configure
+          </button>
           <Link
             to={`/browse/${item.id}`}
             className="rounded-md border border-slate-200 p-1.5 hover:bg-slate-50 hover:text-slate-800"
@@ -568,7 +622,11 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
                   )}
                   {!morePanel && (
                     <>
-                      <MoreRow label="Log work" hint="Q" onClick={() => runAndClose(() => setLogOpen(true), close)} />
+                      <MoreRow
+                        label="Configure"
+                        onClick={() => runAndClose(() => navigate(`/projects/${project?.key ?? 'CP'}/settings/work-types?type=${item.type}`), close)}
+                      />
+                      <MoreRow label="Log work" hint="Q" onClick={() => runAndClose(() => openTimeTracking(), close)} />
                       <MoreRow
                         label="Open command palette"
                         hint="⌘ K"
@@ -1058,22 +1116,122 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
         </section>
       </div>
 
-      {logOpen && (
-        <div className="absolute inset-0 z-30 flex items-end bg-black/20 p-3">
-          <div className="w-full rounded-lg border border-slate-200 bg-white p-3 shadow-xl">
-            <div className="mb-2 text-sm font-semibold">Log work</div>
-            <label className="label">Time spent</label>
-            <input className="input mb-2" placeholder="e.g. 1h 30m" value={logTime} onChange={(e) => setLogTime(e.target.value)} />
-            <label className="label">Date</label>
-            <input type="date" className="input mb-2" value={logDate} onChange={(e) => setLogDate(e.target.value)} />
-            <label className="label">Description</label>
-            <textarea className="input mb-3 min-h-16" value={logDesc} onChange={(e) => setLogDesc(e.target.value)} />
-            <div className="flex justify-end gap-2">
-              <button type="button" className="btn-subtle" onClick={() => setLogOpen(false)}>Cancel</button>
-              <button type="button" className="btn-primary" onClick={submitLog}>Save</button>
+      {logOpen && createPortal(
+        <div className="fixed inset-0 z-[120] flex items-start justify-center bg-slate-900/40 p-4 pt-10" onMouseDown={() => setLogOpen(false)}>
+          <div
+            className="w-full max-w-[480px] overflow-hidden rounded-xl bg-white shadow-2xl"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 pt-5 pb-2">
+              <h2 className="text-[20px] font-semibold text-[#172B4D]">Time tracking</h2>
+              <button type="button" className="rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="Close" onClick={() => setLogOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="px-5 pb-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="mb-1 text-[13px] font-semibold text-[#172B4D]">Time spent</div>
+                  <input
+                    autoFocus
+                    className="h-9 w-full rounded-[3px] border-2 border-[#0C66E4] px-2 text-sm text-[#172B4D] outline-none"
+                    value={logTime}
+                    onChange={(e) => onSpentChange(e.target.value)}
+                    placeholder=""
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center gap-1 text-[13px] font-semibold text-[#172B4D]">
+                    Time remaining
+                    <span title="Filled from original estimate minus time already logged">
+                      <Info size={14} className="text-slate-400" />
+                    </span>
+                  </div>
+                  <input
+                    className="h-9 w-full rounded-[3px] border border-slate-300 px-2 text-sm text-[#172B4D] outline-none focus:border-[#0C66E4]"
+                    value={logRemaining}
+                    onChange={(e) => {
+                      setRemainingTouched(true)
+                      setLogRemaining(e.target.value)
+                    }}
+                  />
+                </div>
+              </div>
+              <p className="mt-3 text-[13px] text-[#172B4D]">Use the format: 2w 4d 6h 45m</p>
+              <ul className="mt-1 list-disc pl-5 text-[13px] text-[#172B4D]">
+                <li>w = weeks</li>
+                <li>d = days</li>
+                <li>h = hours</li>
+                <li>m = minutes</li>
+              </ul>
+              <div className="mt-4">
+                <div className="mb-1 text-[13px] font-semibold text-[#172B4D]">
+                  Date started<span className="text-red-600"> *</span>
+                </div>
+                <div className="flex h-10 items-center gap-2 rounded-[3px] border border-slate-300 px-2">
+                  <input
+                    type="date"
+                    className="min-w-0 flex-1 border-0 bg-transparent text-sm text-[#172B4D] outline-none"
+                    value={logDate}
+                    onChange={(e) => setLogDate(e.target.value)}
+                  />
+                  <Calendar size={16} className="shrink-0 text-slate-500" />
+                  <input
+                    type="time"
+                    className="w-[7.5rem] border-0 bg-transparent text-sm text-[#172B4D] outline-none"
+                    value={logClock}
+                    onChange={(e) => setLogClock(e.target.value)}
+                  />
+                  {(logDate || logClock) && (
+                    <button
+                      type="button"
+                      className="rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                      aria-label="Clear date"
+                      onClick={() => { setLogDate(''); setLogClock('') }}
+                    >
+                      <X size={16} />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-4">
+                <div className="mb-1 text-[13px] font-semibold text-[#172B4D]">Work description</div>
+                <div className="overflow-hidden rounded-[3px] border border-slate-300">
+                  <div className="flex items-center gap-1 border-b border-slate-200 px-2 py-1.5 text-slate-500">
+                    <Sparkles size={14} className="text-violet-500" />
+                    <ChevronDown size={12} />
+                    <Type size={14} />
+                    <Plus size={14} />
+                    <Link2 size={14} />
+                    <Undo2 size={14} />
+                    <Redo2 size={14} />
+                    <Clock size={14} />
+                  </div>
+                  <textarea
+                    className="min-h-[120px] w-full resize-none px-3 py-3 text-sm text-[#172B4D] outline-none placeholder:text-slate-400"
+                    placeholder="Type /ai to Ask Rovo or @ to mention and notify someone."
+                    value={logDesc}
+                    onChange={(e) => setLogDesc(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 px-5 pb-4">
+              <button type="button" className="rounded px-3 py-1.5 text-sm font-medium text-[#42526E] hover:bg-slate-100" onClick={() => setLogOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="rounded bg-[#0C66E4] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#0055CC] disabled:bg-[#E9E9EA] disabled:text-slate-400"
+                disabled={parseDuration(logTime) === null || !logDate}
+                onClick={submitLog}
+              >
+                Save
+              </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {paletteOpen && (

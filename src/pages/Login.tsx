@@ -267,7 +267,7 @@ export default function Login() {
                 <path d="M11.5 4 6 12.5h5.2L12.8 20 18.5 11H13L11.5 4Z" fill="white" />
               </svg>
             </span>
-            <span className="text-[28px] font-semibold tracking-tight text-[#1868DB]">Jira</span>
+            <span className="text-[28px] font-semibold tracking-tight text-[#1868DB]">TaskFlow</span>
           </div>
           <h1 className="mb-8 text-center text-[20px] font-semibold text-[#172B4D]">Choose an account to continue</h1>
           {error ? <p className="mb-4 rounded bg-[#FFECEB] px-3 py-2 text-sm text-[#AE2E24]">{error}</p> : null}

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
-  Calendar, Check, ChevronDown, Hash, Link2, MessageSquare, MoreHorizontal, PanelTop, PictureInPicture2,
+  Calendar, Check, ChevronDown, Clock, Hash, Link2, MessageSquare, MoreHorizontal, PanelTop, PictureInPicture2,
   Plus, Repeat, Shield, Square, Tag, Upload, User, Users, X, Zap,
 } from 'lucide-react'
 import { useStore } from '../store/useStore'
@@ -10,7 +10,7 @@ import { useAccessibleProjects, useCurrentUser } from '../store/hooks'
 import { useUi } from '../store/uiStore'
 import { commentService, workItemService } from '../services/api'
 import { ISSUE_TYPES, LINK_TYPES, TEAMS, type IssueType, type LinkType, type Status, type WorkItemInput } from '../types'
-import { ALLOWED_PARENTS, isDone } from '../lib/utils'
+import { ALLOWED_PARENTS, isDone, parseDuration } from '../lib/utils'
 import { canCreateWorkItems } from '../lib/permissions'
 import { Avatar, ProjectIcon, TypeIcon } from './ui'
 import { StatusCircleIcon } from './StatusDropdown'
@@ -24,7 +24,7 @@ export function CreateWorkItemModal() {
   return <CreateWorkItemForm defaults={defaults} onClose={close} />
 }
 
-type Chip = 'assignee' | 'labels' | 'parent' | 'due' | 'team' | 'project' | 'type' | 'start' | 'sprint' | 'status' | 'points' | 'links' | 'restrict' | null
+type Chip = 'assignee' | 'labels' | 'parent' | 'due' | 'team' | 'project' | 'type' | 'start' | 'sprint' | 'status' | 'points' | 'estimate' | 'links' | 'restrict' | null
 type CreateView = 'condensed' | 'full' | 'floating'
 
 function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemInput>; onClose: () => void }) {
@@ -55,6 +55,7 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
   const [team, setTeam] = useState('')
   const [sprintId, setSprintId] = useState(defaults.sprintId ?? '')
   const [storyPoints, setStoryPoints] = useState('')
+  const [estimateText, setEstimateText] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [linkIds, setLinkIds] = useState<string[]>([])
   const [linkType, setLinkType] = useState<LinkType>('Relates to')
@@ -63,7 +64,7 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
   const [comment, setComment] = useState('')
   const [showComment, setShowComment] = useState(false)
   const [createAnother, setCreateAnother] = useState(false)
-  const [view, setView] = useState<CreateView>('condensed')
+  const [view, setView] = useState<CreateView>(defaults.type === 'Epic' ? 'full' : 'condensed')
   const [viewMenu, setViewMenu] = useState(false)
   const [chip, setChip] = useState<Chip>(null)
   const [assigneeQ, setAssigneeQ] = useState('Automatic')
@@ -245,6 +246,12 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
         return
       }
     }
+    const estimateTrim = estimateText.trim()
+    const estimateMinutes = estimateTrim ? parseDuration(estimateTrim) : null
+    if (estimateTrim && estimateMinutes === null) {
+      setError('Original estimate must look like 2w 1d 5h 4m')
+      return
+    }
     setError(null)
     setBusy(true)
     try {
@@ -257,7 +264,7 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
         description: description + fileNote,
         status: status || defaults.status || 'To Do',
         priority: 'Medium',
-        originalEstimate: null,
+        originalEstimate: estimateMinutes,
         assigneeId: assigneeId || null,
         reporterId: me!.id,
         labels: [...labelList, ...extraLabels],
@@ -271,6 +278,13 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
       const item = await workItemService.create(input)
       if (comment.trim()) await commentService.add(item.id, comment.trim())
       for (const id of linkIds) await workItemService.addLink(item.id, linkType, id)
+      try {
+        const childId = sessionStorage.getItem('taskflow_attach_parent_of')
+        if (childId && item.type === 'Epic') {
+          sessionStorage.removeItem('taskflow_attach_parent_of')
+          workItemService.update(childId, { parentId: item.id })
+        }
+      } catch { /* ignore */ }
       showToast(`Created ${item.type} ${item.id}`, `/browse/${item.id}`)
       if (createAnother) {
         setCreated((c) => [...c, item.id])
@@ -281,6 +295,7 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
         setFiles([])
         setLinkIds([])
         setStoryPoints('')
+        setEstimateText('')
         setImpediment(false)
       } else onClose()
     } catch (e) {
@@ -309,6 +324,7 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
   const header = (
     <div className="flex shrink-0 items-center justify-between px-4 pt-3">
       <div className="flex items-center gap-2 text-sm">
+        {type === 'Epic' && <span className="mr-2 text-lg font-semibold text-slate-900">Create Epic</span>}
         <button type="button" data-keep-dropdown className="flex items-center gap-1.5 rounded px-1.5 py-1 hover:bg-slate-100" onClick={() => setChip(chip === 'project' ? null : 'project')}>
           <ProjectIcon icon={project?.icon ?? '📁'} size={18} />
           <span className="font-semibold text-slate-800">{project?.key ?? 'Space'}</span>
@@ -395,11 +411,14 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
     <div className="px-5 pt-2">
       <input
         autoFocus
-        className="w-full border-0 text-xl font-semibold text-slate-900 outline-none placeholder:font-medium placeholder:text-slate-400"
-        placeholder="Summary"
+        className={`w-full border-0 text-xl font-semibold text-slate-900 outline-none placeholder:font-medium placeholder:text-slate-400 ${type === 'Epic' && error && !summary.trim() ? 'rounded border border-red-500 px-2 py-1' : ''}`}
+        placeholder={type === 'Epic' ? '' : 'Summary'}
         value={summary}
         onChange={(e) => setSummary(e.target.value)}
       />
+      {type === 'Epic' && error && !summary.trim() && (
+        <p className="mt-1 text-sm text-red-600">Summary is required</p>
+      )}
       <div className="relative mt-1">
         <textarea
           className="min-h-[72px] w-full resize-none border-0 text-sm text-slate-700 outline-none placeholder:text-slate-400"
@@ -697,12 +716,33 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
     document.body,
   )
 
+  const estimateBox = (
+    <div className="px-3 py-2" data-keep-dropdown>
+      <div className="mb-1 text-xs text-slate-500">Original estimate</div>
+      <input
+        autoFocus
+        className="w-full rounded-[3px] border-2 border-[#0C66E4] bg-white px-2 py-1.5 text-sm text-slate-800 outline-none"
+        placeholder="e.g. 2w 1d 5h 4m"
+        value={estimateText}
+        onChange={(e) => setEstimateText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === 'Escape') setChip(null)
+        }}
+      />
+    </div>
+  )
+
   const coreRows = (
     <>
       <div className="relative" data-keep-dropdown>
         <FieldRow caption="Status" onClick={(e) => openChip('status', e, 320)}>
           <StatusCircleIcon status={status} size={16} /> {status}
         </FieldRow>
+        {chip === 'estimate' ? estimateBox : (
+          <FieldRow icon={<Clock size={16} />} onClick={(e) => openChip('estimate', e, 420)}>
+            {estimateText.trim() || 'Original estimate'}
+          </FieldRow>
+        )}
         {chip === 'status' && createPortal(
           <div
             data-keep-dropdown
@@ -793,7 +833,11 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
 
   const condensedFields = (
     <div className="relative px-5 pb-3">
+      {chip === 'estimate' && <div className="mb-2">{estimateBox}</div>}
       <div className="flex flex-wrap gap-2">
+        <ChipBtn active={chip === 'estimate' || !!estimateText.trim()} onClick={(e) => openChip('estimate', e, 420)}>
+          <Clock size={14} /> {estimateText.trim() || 'Original estimate'}
+        </ChipBtn>
         <ChipBtn active={chip === 'assignee' || !!assignee} onClick={openAssignee}>
           {assignee ? <Avatar user={assignee} size={16} /> : <User size={14} />}
           {assignee ? assignee.name : 'Automatic'}
@@ -900,10 +944,23 @@ function CreateWorkItemForm({ defaults, onClose }: { defaults: Partial<WorkItemI
           <MessageSquare size={18} />
         </button>
         <div className="flex items-center gap-3">
-          <label className="flex items-center gap-2 text-sm text-slate-700">
-            <input type="checkbox" checked={createAnother} onChange={(e) => setCreateAnother(e.target.checked)} />
-            Create another
-          </label>
+          {type === 'Epic' ? (
+            <button
+              type="button"
+              className="text-sm font-medium text-slate-600 hover:underline"
+              onClick={() => {
+                try { sessionStorage.removeItem('taskflow_attach_parent_of') } catch { /* ignore */ }
+                onClose()
+              }}
+            >
+              Cancel
+            </button>
+          ) : (
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input type="checkbox" checked={createAnother} onChange={(e) => setCreateAnother(e.target.checked)} />
+              Create another
+            </label>
+          )}
           <button className="btn-primary" disabled={busy} onClick={() => void submit()}>{busy ? 'Creating…' : 'Create'}</button>
         </div>
       </div>

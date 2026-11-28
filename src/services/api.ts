@@ -85,28 +85,54 @@ function workItemListRows(data: unknown): Record<string, unknown>[] {
   return asList<Record<string, unknown>>(data)
 }
 
+function workItemRowPk(row: Record<string, unknown> | undefined): number | undefined {
+  if (!row) return undefined
+  for (const value of [row.id, row.pk]) {
+    if (value == null || value === '') continue
+    const s = String(value)
+    if (s.includes('-')) continue
+    const n = Number(value)
+    if (Number.isFinite(n)) return n
+  }
+  return undefined
+}
+
+function workItemRowMatches(row: Record<string, unknown>, localId: string, summary?: string): boolean {
+  const want = String(localId)
+  const wid = String(row.work_item_id ?? row.key ?? '')
+  const rid = String(row.id ?? row.pk ?? '')
+  if (wid === want || rid === want) return true
+  if (summary && String(row.summary ?? '') === summary) return true
+  return false
+}
+
 async function apiWorkItemPk(localId: string, projectId?: string): Promise<number | undefined> {
   const cached = pkOf('item', localId)
   if (cached != null) return cached
-  const direct = num(localId)
-  if (direct) return direct
-  const pid = projectId ? await apiProjectId(projectId).catch(() => undefined) : undefined
+  if (/^\d+$/.test(String(localId))) {
+    const n = Number(localId)
+    if (Number.isFinite(n)) return n
+  }
+  const item = st().items.find((i) => i.id === localId)
+  const pid = await apiProjectId(projectId ?? item?.projectId ?? '').catch(() => undefined)
   const rows = workItemListRows(
     await http.get(API_ENDPOINTS.GET_all_work_items, pid ? { project_id: pid } : {}).catch(() => []),
   )
-  const match = rows.find((r) => {
-    const key = String(r.work_item_id ?? r.key ?? '')
-    return key === localId || String(r.id ?? r.pk ?? '') === localId
-  })
-  for (const value of [match?.pk, match?.id]) {
-    const n = Number(value)
-    if (Number.isFinite(n) && !String(value).includes('-')) {
-      rememberPk('item', localId, n)
-      return n
-    }
+  const match = rows.find((r) => workItemRowMatches(r, localId, item?.summary))
+  let pk = workItemRowPk(match)
+  if (pk == null) {
+    const one = asRecord(
+      await http.get(API_ENDPOINTS.GET_work_item_by_id, { work_item_id: localId }).catch(() => ({})),
+    )
+    const nested = asRecord(one)
+    pk = workItemRowPk(nested) ?? workItemRowPk(asRecord(nested.data))
   }
-  const tail = String(localId).match(/(\d+)$/)
-  return tail ? Number(tail[1]) : undefined
+  if (pk != null) {
+    rememberPk('item', localId, pk)
+    if (match?.work_item_id) rememberPk('item', String(match.work_item_id), pk)
+    return pk
+  }
+  return undefined
 }
 
 async function apiSprintPk(localId: string): Promise<number | undefined> {
@@ -142,24 +168,30 @@ async function apiWorkItemTypeId(name: string): Promise<number | undefined> {
   return Number.isFinite(id) ? id : undefined
 }
 
-async function workItemCreateBody(input: WorkItemInput): Promise<Record<string, unknown>> {
+async function workItemCreateBody(input: WorkItemInput, created?: WorkItem): Promise<Record<string, unknown>> {
   const project = await apiProjectId(input.projectId)
   const work_item_type = await apiWorkItemTypeId(input.type)
+  const me = st().currentUserId
+  const starred = !!(created && me && (st().starredItems[me] ?? []).includes(created.id))
   const body: Record<string, unknown> = {
     project,
     work_item_type,
+    work_item_id: created?.id,
     summary: input.summary,
     description: input.description || '',
     priority: input.priority || 'Medium',
+    is_deleted: false,
+    is_starred: starred,
   }
+  if (created?.createdAt) body.created_at = created.createdAt
   const assignee = await apiUserId(input.assigneeId)
   if (assignee) body.assignee = assignee
   const reporter = await apiUserId(input.reporterId)
   if (reporter) body.reporter = reporter
   if (input.dueDate) body.due_date = input.dueDate
   if (input.startDate) body.start_date = input.startDate
-  if (input.storyPoints != null) body.story_point_estimate = input.storyPoints
-  if (input.originalEstimate != null) body.original_estimate = input.originalEstimate / 60
+  if (input.storyPoints != null) body.story_point_estimate = String(input.storyPoints)
+  if (input.originalEstimate != null) body.original_estimate = String(input.originalEstimate / 60)
   const sprint = num(input.sprintId)
   if (sprint) body.sprint = sprint
   const parent = num(input.parentId)
@@ -253,8 +285,13 @@ export const workItemService = {
     if (!canCreateWorkItems(user)) return Promise.reject(new Error('You do not have permission to create work items.'))
     const created = st().createItem(input)
     fire(async () => {
-      const body = await workItemCreateBody(input)
-      await http.post(API_ENDPOINTS.POST_create_work_item, body)
+      const body = await workItemCreateBody(input, created)
+      const res = asRecord(await http.post(API_ENDPOINTS.POST_create_work_item, body))
+      const pk = Number(res.id ?? res.pk)
+      if (Number.isFinite(pk) && !String(res.id ?? res.pk ?? '').includes('-')) {
+        rememberPk('item', created.id, pk)
+        if (res.work_item_id) rememberPk('item', String(res.work_item_id), pk)
+      }
     })
     return ok(created)
   },
@@ -270,23 +307,33 @@ export const workItemService = {
         }),
       )
     } else {
-      fire(() =>
-        http.patch(API_ENDPOINTS.UPDATE_work_item, {
-          id: pk,
+      fire(async () => {
+        const itemPk = (await apiWorkItemPk(id)) ?? pk
+        const parentPk = patch.parentId
+          ? (await apiWorkItemPk(patch.parentId) ?? num(patch.parentId))
+          : patch.parentId === null
+            ? null
+            : undefined
+        const me = st().currentUserId
+        await http.patch(API_ENDPOINTS.UPDATE_work_item, {
+          id: itemPk,
+          work_item_id: id,
           summary: patch.summary,
           description: patch.description,
           priority: patch.priority,
-          original_estimate: patch.originalEstimate != null ? patch.originalEstimate / 60 : undefined,
+          original_estimate: patch.originalEstimate != null ? String(patch.originalEstimate / 60) : undefined,
           assignee: patch.assigneeId !== undefined ? num(patch.assigneeId) : undefined,
           reporter: patch.reporterId !== undefined ? num(patch.reporterId) : undefined,
-          parent: patch.parentId !== undefined ? num(patch.parentId) : undefined,
+          parent: patch.parentId !== undefined ? parentPk : undefined,
           due_date: patch.dueDate,
           start_date: patch.startDate,
           sprint: patch.sprintId !== undefined ? num(patch.sprintId) : undefined,
-          story_point_estimate: patch.storyPoints,
+          story_point_estimate: patch.storyPoints != null ? String(patch.storyPoints) : patch.storyPoints === null ? null : undefined,
+          is_starred: me ? (st().starredItems[me] ?? []).includes(id) : undefined,
+          is_deleted: false,
           changed_by: actorId(),
-        }),
-      )
+        })
+      })
       if (patch.status) {
         fire(() =>
           http.post(API_ENDPOINTS.POST_update_work_item_status, {
@@ -458,15 +505,48 @@ export const commentService = {
 export const worklogService = {
   add: (itemId: string, date: string, minutes: number, description: string) => {
     st().addWorklog(itemId, date, minutes, description)
-    fire(() =>
-      http.post(API_ENDPOINTS.POST_create_worklog, {
-        work_item: num(itemId) ?? itemId,
+    fire(async () => {
+      const local = st().items.find((i) => i.id === itemId)
+      let pk = await apiWorkItemPk(itemId, local?.projectId)
+      if (pk == null && local) {
+        const body = await workItemCreateBody(
+          {
+            projectId: local.projectId,
+            type: local.type,
+            summary: local.summary,
+            description: local.description,
+            status: local.status,
+            priority: local.priority,
+            originalEstimate: local.originalEstimate,
+            assigneeId: local.assigneeId,
+            reporterId: local.reporterId,
+            labels: local.labels,
+            parentId: local.parentId,
+            dueDate: local.dueDate,
+            startDate: local.startDate,
+            team: local.team,
+            sprintId: local.sprintId,
+            storyPoints: local.storyPoints,
+          },
+          local,
+        )
+        const res = asRecord(await http.post(API_ENDPOINTS.POST_create_work_item, body))
+        const createdPk = Number(res.id ?? res.pk)
+        if (Number.isFinite(createdPk) && !String(res.id ?? res.pk ?? '').includes('-')) {
+          pk = createdPk
+          rememberPk('item', itemId, createdPk)
+        }
+      }
+      if (pk == null) throw new Error('Valid work_item is required.')
+      await http.post(API_ENDPOINTS.POST_create_worklog, {
+        work_item: pk,
+        work_item_id: String(pk),
         employee: actorId(),
         work_date: date,
         time_spent: minutes / 60,
         work_description: description,
-      }),
-    )
+      })
+    })
     return ok(undefined)
   },
   remove: (id: string) => {
