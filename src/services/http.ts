@@ -108,7 +108,7 @@ export function asList<T>(data: unknown): T[] {
   if (Array.isArray(data)) return data as T[]
   if (data && typeof data === 'object') {
     const rec = data as Record<string, unknown>
-    for (const key of ['results', 'items', 'users', 'projects', 'data', 'records', 'organizations', 'sprints', 'notifications', 'filters']) {
+    for (const key of ['results', 'items', 'users', 'projects', 'data', 'records', 'organizations', 'sprints', 'notifications', 'filters', 'worklogs', 'work_logs']) {
       if (Array.isArray(rec[key])) return rec[key] as T[]
     }
   }

@@ -162,13 +162,13 @@ export default function Worklog() {
   const monthEnd = ymd(endOfMonth(new Date()))
 
   const defaults = (): Filters => ({
-    userId: me?.id ?? '',
+    userId: '',
     projectId: project.id,
     sprintId: '',
     from: monthStart,
     to: monthEnd,
     period: 'day',
-    categorize: 'project',
+    categorize: 'user',
     groupBy: 'project',
     secondary: 'none',
   })
@@ -219,31 +219,57 @@ export default function Worklog() {
         if (extra.length) useStore.setState({ users: [...existing, ...extra] })
       })
       .catch(() => {})
+    void worklogService.list({ projectId: project.id }).catch(() => {})
     return () => { cancelled = true }
-  }, [])
+  }, [project.id])
 
   const buckets = useMemo(() => periodBuckets(applied.from, applied.to, applied.period), [applied.from, applied.to, applied.period])
 
   const filteredLogs = useMemo(() => {
-    const ids = new Set(items.filter((i) => i.projectId === (applied.projectId || project.id)).map((i) => i.id))
+    const projectScope = applied.projectId || project.id
+    const projectItemIds = new Set(items.filter((i) => i.projectId === projectScope).map((i) => i.id))
     return worklogs.filter((w) => {
-      if (!ids.has(w.itemId)) return false
+      const item =
+        byId.get(w.itemId) ||
+        items.find((i) => i.id === w.itemId) ||
+        items.find((i) => {
+          const tail = i.id.match(/(\d+)$/)?.[1]
+          return tail != null && tail === String(w.itemId)
+        })
+      const itemId = item?.id ?? w.itemId
+      if (projectScope && !(projectItemIds.has(itemId) || (item && item.projectId === projectScope))) return false
       if (!allowAll && w.userId !== me?.id) return false
       if (applied.userId && w.userId !== applied.userId) return false
-      if (w.date < applied.from || w.date > applied.to) return false
+      if (!w.date || w.date < applied.from || w.date > applied.to) return false
       if (applied.sprintId) {
-        const it = byId.get(w.itemId)
-        if (it?.sprintId !== applied.sprintId) return false
+        if (item?.sprintId !== applied.sprintId) return false
       }
-      return true
+      return (w.minutes ?? 0) > 0
+    }).map((w) => {
+      const item =
+        byId.get(w.itemId) ||
+        items.find((i) => {
+          const tail = i.id.match(/(\d+)$/)?.[1]
+          return tail != null && tail === String(w.itemId)
+        })
+      return item && item.id !== w.itemId ? { ...w, itemId: item.id } : w
     })
   }, [worklogs, items, applied, allowAll, me?.id, project.id, byId])
 
+  type ReportRow = {
+    catKey: string
+    grpKey: string
+    secKey: string
+    cat: ReactNode
+    grp: ReactNode
+    sec: ReactNode
+    days: Record<string, number>
+    total: number
+    isSubtotal?: boolean
+  }
+
   const rows = useMemo(() => {
-    const map = new Map<
-      string,
-      { catKey: string; grpKey: string; secKey: string; cat: ReactNode; grp: ReactNode; sec: ReactNode; days: Record<string, number>; total: number }
-    >()
+    const map = new Map<string, ReportRow>()
     for (const w of filteredLogs) {
       const cat = dimMeta(applied.categorize, w, byId, projects, users, sprints)
       const grp = dimMeta(applied.groupBy, w, byId, projects, users, sprints)
@@ -259,11 +285,54 @@ export default function Worklog() {
         if (inBucket(w.date, b)) row.days[b.key] = (row.days[b.key] ?? 0) + w.minutes
       }
     }
-    return [...map.values()].sort((a, b) => b.total - a.total)
+    const base = [...map.values()].sort((a, b) => {
+      if (applied.categorize === 'user' && a.catKey !== b.catKey) {
+        const an = users.find((u) => u.id === a.catKey)?.name ?? a.catKey
+        const bn = users.find((u) => u.id === b.catKey)?.name ?? b.catKey
+        return an.localeCompare(bn)
+      }
+      return b.total - a.total
+    })
+    if (applied.categorize !== 'user' || applied.groupBy === 'none') return base
+    const out: ReportRow[] = []
+    let i = 0
+    while (i < base.length) {
+      const key = base[i].catKey
+      const chunk: ReportRow[] = []
+      while (i < base.length && base[i].catKey === key) {
+        chunk.push(base[i])
+        i += 1
+      }
+      out.push(...chunk)
+      const days: Record<string, number> = {}
+      let total = 0
+      for (const r of chunk) {
+        total += r.total
+        for (const [k, v] of Object.entries(r.days)) days[k] = (days[k] ?? 0) + v
+      }
+      out.push({
+        catKey: key,
+        grpKey: '__total__',
+        secKey: 'none',
+        cat: <span className="font-semibold text-[#172b4d]">Total</span>,
+        grp: <span />,
+        sec: <span />,
+        days,
+        total,
+        isSubtotal: true,
+      })
+    }
+    return out
   }, [filteredLogs, applied.categorize, applied.groupBy, applied.secondary, byId, projects, users, sprints, buckets])
 
-  const pages = Math.max(1, Math.ceil(rows.length / pageSize))
-  const pageRows = rows.slice((page - 1) * pageSize, page * pageSize)
+  const detailRows = rows.filter((r) => !r.isSubtotal)
+  const pages = Math.max(1, Math.ceil(detailRows.length / pageSize))
+  const pageDetail = detailRows.slice((page - 1) * pageSize, page * pageSize)
+  const pageKeys = new Set(pageDetail.map((r) => `${r.catKey}|${r.grpKey}|${r.secKey}`))
+  const pageRows = rows.filter((r) => {
+    if (!r.isSubtotal) return pageKeys.has(`${r.catKey}|${r.grpKey}|${r.secKey}`)
+    return pageDetail.some((d) => d.catKey === r.catKey)
+  })
   const showSecondary = applied.secondary !== 'none'
   const todayBucket = buckets.find((b) => isSameDay(b.start, parseDay(today)) || (applied.period !== 'day' && parseDay(today) >= b.start && parseDay(today) <= b.end))
 
@@ -272,6 +341,7 @@ export default function Worklog() {
   const viewReport = () => {
     setApplied({ ...draft })
     setPage(1)
+    void worklogService.list({ projectId: draft.projectId || project.id }).catch(() => {})
   }
 
   const shiftRange = (dir: -1 | 1) => {
@@ -358,6 +428,7 @@ export default function Worklog() {
     }
     worklogService.add(logItem, logDate, mins, logDesc)
     setLogOpen(false)
+    void worklogService.list({ projectId: project.id }).catch(() => {})
   }
 
   const selectedUser = users.find((u) => u.id === draft.userId) ?? (draft.userId ? undefined : me)
@@ -609,26 +680,35 @@ export default function Worklog() {
           </thead>
           <tbody>
             {pageRows.map((r, idx) => (
-              <tr key={`${r.catKey}-${r.grpKey}-${r.secKey}-${idx}`} className="[&>td]:border-b-[3px] [&>td]:border-[#d8b4fe]">
-                <td className="sticky left-0 z-10 bg-white px-3 py-2.5">{r.cat}</td>
-                <td className="sticky left-[160px] z-10 bg-white px-3 py-2.5">{r.grp}</td>
-                {showSecondary && <td className="bg-white px-3 py-2.5">{r.sec}</td>}
-                <td className="sticky left-[320px] z-10 bg-[#f3e8ff] px-3 py-2.5 text-center font-medium">{fmtCell(r.total)}</td>
+              <tr
+                key={`${r.catKey}-${r.grpKey}-${r.secKey}-${idx}`}
+                className={clsx(r.isSubtotal ? 'bg-[#f3e8ff]' : '[&>td]:border-b-[3px] [&>td]:border-[#d8b4fe]')}
+              >
+                <td className={clsx('sticky left-0 z-10 px-3 py-2.5 text-left', r.isSubtotal ? 'bg-[#f3e8ff]' : 'bg-white')}>{r.cat}</td>
+                <td className={clsx('sticky left-[160px] z-10 px-3 py-2.5 text-left', r.isSubtotal ? 'bg-[#f3e8ff]' : 'bg-white')}>{r.grp}</td>
+                {showSecondary && <td className={clsx('px-3 py-2.5 text-left', r.isSubtotal ? 'bg-[#f3e8ff]' : 'bg-white')}>{r.sec}</td>}
+                <td className={clsx('sticky left-[320px] z-10 px-3 py-2.5 text-center font-medium', r.isSubtotal ? 'bg-[#e9d5ff]' : 'bg-[#f3e8ff]')}>
+                  {fmtCell(r.total)}
+                </td>
                 {buckets.map((b) => (
                   <td
                     key={b.key}
                     className={clsx(
-                      'cursor-pointer bg-white px-1 py-2.5 text-center',
-                      todayBucket?.key === b.key && 'bg-[#deebff] shadow-[inset_0_0_0_2px_#4c9aff]',
+                      'px-1 py-2.5 text-center',
+                      r.isSubtotal ? 'bg-[#f3e8ff]' : 'cursor-pointer bg-white',
+                      !r.isSubtotal && todayBucket?.key === b.key && 'bg-[#deebff] shadow-[inset_0_0_0_2px_#4c9aff]',
                     )}
-                    onClick={() => openLog(applied.period === 'day' ? b.key : ymd(b.start))}
+                    onClick={() => {
+                      if (r.isSubtotal) return
+                      openLog(applied.period === 'day' ? b.key : ymd(b.start))
+                    }}
                   >
                     {fmtCell(r.days[b.key] ?? 0)}
                   </td>
                 ))}
               </tr>
             ))}
-            {pageRows.length === 0 && (
+            {pageDetail.length === 0 && (
               <tr>
                 <td colSpan={3 + (showSecondary ? 1 : 0) + buckets.length} className="px-3 py-10 text-center text-[#6b778c]">
                   No worklogs for this report. Adjust filters and click View Report, or log time.

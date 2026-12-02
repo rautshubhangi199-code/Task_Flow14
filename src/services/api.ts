@@ -292,12 +292,32 @@ export const workItemService = {
         rememberPk('item', created.id, pk)
         if (res.work_item_id) rememberPk('item', String(res.work_item_id), pk)
       }
+      if (created.assigneeId) {
+        const actor = st().users.find((u) => u.id === st().currentUserId)
+        notificationService.create(
+          created.assigneeId,
+          created.id,
+          `${actor?.name ?? 'Someone'} assigned ${created.id} "${created.summary}" to you`,
+          'assigned',
+        )
+      }
     })
     return ok(created)
   },
   update: (id: string, patch: WorkItemPatch) => {
+    const before = st().items.find((i) => i.id === id)
     st().updateItem(id, patch)
     const pk = num(id) ?? id
+    if (patch.assigneeId !== undefined && patch.assigneeId && patch.assigneeId !== before?.assigneeId) {
+      const actor = st().users.find((u) => u.id === st().currentUserId)
+      const item = st().items.find((i) => i.id === id)
+      notificationService.create(
+        patch.assigneeId,
+        id,
+        `${actor?.name ?? 'Someone'} assigned ${id} "${item?.summary ?? before?.summary ?? ''}" to you`,
+        'assigned',
+      )
+    }
     if (patch.status && Object.keys(patch).every((k) => k === 'status' || k === 'updatedAt')) {
       fire(() =>
         http.post(API_ENDPOINTS.POST_update_work_item_status, {
@@ -315,6 +335,7 @@ export const workItemService = {
             ? null
             : undefined
         const me = st().currentUserId
+        const assigneePk = patch.assigneeId !== undefined ? (await apiUserId(patch.assigneeId)) ?? num(patch.assigneeId) : undefined
         await http.patch(API_ENDPOINTS.UPDATE_work_item, {
           id: itemPk,
           work_item_id: id,
@@ -322,7 +343,7 @@ export const workItemService = {
           description: patch.description,
           priority: patch.priority,
           original_estimate: patch.originalEstimate != null ? String(patch.originalEstimate / 60) : undefined,
-          assignee: patch.assigneeId !== undefined ? num(patch.assigneeId) : undefined,
+          assignee: patch.assigneeId !== undefined ? assigneePk ?? null : undefined,
           reporter: patch.reporterId !== undefined ? num(patch.reporterId) : undefined,
           parent: patch.parentId !== undefined ? parentPk : undefined,
           due_date: patch.dueDate,
@@ -554,7 +575,45 @@ export const worklogService = {
     fire(() => http.delete(API_ENDPOINTS.DELETE_worklog, { id: num(id) ?? id }))
     return ok(undefined)
   },
-  list: (_filters?: { workItemId?: string; employeeId?: string; projectId?: string }) => ok(st().worklogs),
+  list: async (_filters?: { workItemId?: string; employeeId?: string; projectId?: string }) => {
+    try {
+      const { mapWorklog } = await import('./mappers')
+      const raw = await http.get(API_ENDPOINTS.GET_all_worklogs, {
+        work_item: _filters?.workItemId ? num(_filters.workItemId) ?? _filters.workItemId : undefined,
+        employee: _filters?.employeeId ? num(_filters.employeeId) ?? _filters.employeeId : undefined,
+        project_id: _filters?.projectId ? num(_filters.projectId) ?? _filters.projectId : undefined,
+      })
+      const rows = asList<unknown>(raw).map((row) => mapWorklog(row))
+      const items = st().items
+      const users = st().users
+      const mapped = rows.map((w) => {
+        const item =
+          items.find((i) => i.id === w.itemId) ||
+          items.find((i) => {
+            const pk = pkOf('item', i.id)
+            return pk != null && String(pk) === String(w.itemId)
+          })
+        const user =
+          users.find((u) => u.id === w.userId) ||
+          users.find((u) => {
+            const pk = pkOf('user', u.id)
+            return pk != null && String(pk) === String(w.userId)
+          })
+        return {
+          ...w,
+          itemId: item?.id ?? w.itemId,
+          userId: user?.id ?? w.userId,
+        }
+      })
+      const byId = new Map(st().worklogs.map((w) => [w.id, w]))
+      for (const w of mapped) byId.set(w.id, w)
+      useStore.setState({ worklogs: [...byId.values()] })
+      return mapped
+    } catch (err) {
+      console.warn('[taskflow-api]', err)
+      return st().worklogs
+    }
+  },
 }
 
 export const filterService = {
@@ -602,17 +661,196 @@ export const notificationService = {
     mine.forEach((n) => fire(() => http.post(API_ENDPOINTS.POST_mark_notification_read, { id: num(n.id) ?? n.id })))
     return ok(undefined)
   },
-  list: (_userId?: string) => ok(st().notifications),
+  list: async (_userId?: string) => {
+    const uid = _userId ?? st().currentUserId
+    if (!uid) return st().notifications
+    const users = st().users
+    const me = users.find((u) => u.id === uid)
+    const mePk = pkOf('user', uid) ?? num(uid) ?? null
+    const isMe = (id: string | null | undefined) => {
+      if (id == null || id === '') return false
+      if (String(id) === String(uid)) return true
+      if (mePk != null && String(mePk) === String(id)) return true
+      const otherPk = pkOf('user', id)
+      if (mePk != null && otherPk != null && mePk === otherPk) return true
+      if (me?.email) {
+        const other = users.find((u) => u.id === id)
+        if (other?.email && other.email.toLowerCase() === me.email.toLowerCase()) return true
+        if (other?.name && me.name && other.name.toLowerCase() === me.name.toLowerCase()) return true
+      }
+      return false
+    }
+    try {
+      const { mapNotification, mapWorkItem } = await import('./mappers')
+      const apiUid = (await apiUserId(uid)) ?? mePk ?? num(uid) ?? uid
+      if (typeof apiUid === 'number') rememberPk('user', uid, apiUid)
+
+      const projectIds = st().projects
+        .map((p) => num(p.id) ?? pkOf('project', p.id))
+        .filter((id): id is number => id != null && Number.isFinite(id))
+
+      const [notifRaw, assignedRaw, ...projectItemRaws] = await Promise.all([
+        http.get(API_ENDPOINTS.GET_all_notifications, { user_id: apiUid }).catch(() =>
+          http.get(API_ENDPOINTS.GET_all_notifications).catch(() => []),
+        ),
+        http.get(API_ENDPOINTS.GET_assigned_to_me, { user_id: apiUid }).catch(() =>
+          http.get(API_ENDPOINTS.GET_assigned_to_me, { employee: apiUid }).catch(() => []),
+        ),
+        ...projectIds.map((project_id) =>
+          http.get(API_ENDPOINTS.GET_all_work_items, { project_id }).catch(() => []),
+        ),
+      ])
+
+      const fromAssignedApi = workItemListRows(assignedRaw).map((row) => mapWorkItem(row))
+      const fromProjects = projectItemRaws.flatMap((raw) => workItemListRows(raw).map((row) => mapWorkItem(row)))
+      const assignedFromProjects = fromProjects.filter(
+        (i) => isMe(i.assigneeId) || String(i.assigneeId) === String(apiUid),
+      )
+      const assignedMapped = [...fromAssignedApi, ...assignedFromProjects]
+      if (assignedMapped.length) {
+        const byItem = new Map(st().items.map((i) => [i.id, i]))
+        for (const item of assignedMapped) {
+          const prev = byItem.get(item.id)
+          byItem.set(item.id, {
+            ...(prev ?? item),
+            ...item,
+            assigneeId: uid,
+            id: item.id || prev?.id || item.id,
+          })
+        }
+        useStore.setState({ items: [...byItem.values()] })
+      }
+
+      const items = useStore.getState().items
+      const resolveItemId = (itemId: string | null) => {
+        if (!itemId) return null
+        const item =
+          items.find((i) => i.id === itemId) ||
+          items.find((i) => {
+            const pk = pkOf('item', i.id)
+            return pk != null && String(pk) === String(itemId)
+          }) ||
+          items.find((i) => {
+            const tail = i.id.match(/(\d+)$/)?.[1]
+            return tail != null && tail === String(itemId)
+          })
+        return item?.id ?? itemId
+      }
+
+      const rows = asList<unknown>(notifRaw).map((row) => mapNotification(row))
+      const mapped = rows.map((n) => ({
+        ...n,
+        userId: isMe(n.userId) || String(n.userId) === String(apiUid) ? uid : n.userId,
+        itemId: resolveItemId(n.itemId),
+      }))
+
+      type N = (typeof mapped)[number]
+      const byKey = new Map<string, N>()
+      for (const n of st().notifications) byKey.set(n.id, n)
+      for (const n of mapped) {
+        byKey.set(n.id, {
+          ...n,
+          userId: isMe(n.userId) || String(n.userId) === String(apiUid) ? uid : n.userId,
+        })
+      }
+
+      const assignedItems = [
+        ...assignedMapped,
+        ...items.filter((i) => isMe(i.assigneeId) || String(i.assigneeId) === String(apiUid)),
+      ]
+      const seenItem = new Set<string>()
+      for (const item of assignedItems) {
+        if (!item?.id || item.type === 'Epic' || seenItem.has(item.id)) continue
+        seenItem.add(item.id)
+        const existing = [...byKey.values()].find(
+          (n) => n.type === 'assigned' && n.itemId === item.id,
+        )
+        if (existing) {
+          byKey.set(existing.id, { ...existing, userId: uid, itemId: item.id, read: existing.read })
+          continue
+        }
+        const assigner = users.find((u) => u.id === item.reporterId)
+        const id = `n-assign-${item.id}-${uid}`
+        byKey.set(id, {
+          id,
+          userId: uid,
+          type: 'assigned',
+          message: `${assigner?.name ?? 'Someone'} assigned ${item.id} "${item.summary}" to you`,
+          itemId: item.id,
+          createdAt: item.updatedAt || item.createdAt || new Date().toISOString(),
+          read: false,
+        })
+      }
+
+      const next = [...byKey.values()]
+      useStore.setState({ notifications: next })
+      return next
+    } catch (err) {
+      console.warn('[taskflow-api]', err)
+      // Still synthesize from local items so the bell is never empty when work is assigned.
+      const localAssigned = st().items.filter((i) => isMe(i.assigneeId) && i.type !== 'Epic')
+      if (!localAssigned.length) return st().notifications
+      const byKey = new Map(st().notifications.map((n) => [n.id, n]))
+      for (const item of localAssigned) {
+        const id = `n-assign-${item.id}-${uid}`
+        if ([...byKey.values()].some((n) => n.type === 'assigned' && n.itemId === item.id)) continue
+        byKey.set(id, {
+          id,
+          userId: uid,
+          type: 'assigned',
+          message: `Someone assigned ${item.id} "${item.summary}" to you`,
+          itemId: item.id,
+          createdAt: item.updatedAt || item.createdAt,
+          read: false,
+        })
+      }
+      const next = [...byKey.values()]
+      useStore.setState({ notifications: next })
+      return next
+    }
+  },
   create: (userId: string, workItemId: string | null, message: string, eventType: string) => {
-    fire(() =>
-      http.post(API_ENDPOINTS.POST_create_notification, {
-        user: num(userId) ?? userId,
-        work_item: workItemId ? num(workItemId) ?? workItemId : null,
-        message,
-        event_type: eventType,
-        is_read: false,
-      }),
+    const type = eventType.includes('status')
+      ? 'status' as const
+      : eventType.includes('comment')
+        ? 'comment' as const
+        : eventType.includes('overdue')
+          ? 'overdue' as const
+          : eventType.includes('due')
+            ? 'due' as const
+            : 'assigned' as const
+    const localId = `n-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`
+    const exists = st().notifications.some(
+      (n) => n.type === type && n.userId === userId && n.itemId === workItemId && !n.read,
     )
+    if (!exists) {
+      useStore.setState({
+        notifications: [
+          {
+            id: localId,
+            userId,
+            type,
+            message,
+            itemId: workItemId,
+            createdAt: new Date().toISOString(),
+            read: false,
+          },
+          ...st().notifications,
+        ],
+      })
+    }
+    fire(async () => {
+      const userPk = (await apiUserId(userId)) ?? num(userId)
+      const itemPk = workItemId ? await apiWorkItemPk(workItemId) : undefined
+      await http.post(API_ENDPOINTS.POST_create_notification, {
+        user: userPk ?? userId,
+        work_item: itemPk ?? (workItemId ? num(workItemId) ?? workItemId : null),
+        work_item_id: workItemId,
+        message,
+        event_type: eventType || type,
+        is_read: false,
+      })
+    })
     return ok(undefined)
   },
 }

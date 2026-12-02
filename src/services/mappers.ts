@@ -241,15 +241,29 @@ export function mapWorklog(raw: unknown, fallbackItemId = ''): WorkLog {
   const id = rawId(r, 'id') || String(pk)
   rememberPk('worklog', id, pk)
   const spent = r.time_spent
-  const minutes = typeof spent === 'number' && spent < 1000 && !Number.isInteger(spent * 1)
-    ? hoursToMinutes(spent) ?? 0
-    : hoursToMinutes(spent) ?? Number(r.minutes ?? 0)
+  // API stores time_spent in hours; convert to minutes for the UI.
+  const minutes =
+    spent !== null && spent !== undefined && spent !== ''
+      ? hoursToMinutes(spent) ?? 0
+      : Number.isFinite(Number(r.minutes))
+        ? Number(r.minutes)
+        : 0
+  const workItemRaw = r.work_item ?? r.work_item_id ?? r.itemId
+  let itemId = nestedId(workItemRaw) || fallbackItemId
+  // Prefer human key (TASKFL-10) when API also returns it on the nested object.
+  if (workItemRaw && typeof workItemRaw === 'object') {
+    const nested = workItemRaw as Record<string, unknown>
+    const key = String(nested.work_item_id ?? nested.key ?? '')
+    if (key && key.includes('-')) itemId = key
+  } else if (typeof r.work_item_id === 'string' && String(r.work_item_id).includes('-')) {
+    itemId = String(r.work_item_id)
+  }
   return {
     id,
-    itemId: nestedId(r.work_item ?? r.work_item_id) || fallbackItemId,
+    itemId,
     userId: nestedId(r.employee ?? r.user) || '',
     date: String(r.work_date ?? r.date ?? '').slice(0, 10),
-    minutes: minutes || 0,
+    minutes: minutes > 0 ? minutes : 0,
     description: String(r.work_description ?? r.description ?? ''),
     createdAt: String(r.created_at ?? nowIso()),
   }
@@ -275,18 +289,28 @@ export function mapNotification(raw: unknown): AppNotification {
   const pk = rawPk(r) ?? 0
   const id = rawId(r, 'id') || String(pk)
   rememberPk('notification', id, pk)
-  const event = String(r.event_type ?? r.type ?? 'assigned')
+  const event = String(r.event_type ?? r.type ?? 'assigned').toLowerCase()
   let type: AppNotification['type'] = 'assigned'
   if (event.includes('status')) type = 'status'
   else if (event.includes('comment')) type = 'comment'
   else if (event.includes('overdue')) type = 'overdue'
   else if (event.includes('due')) type = 'due'
+  else type = 'assigned'
+  const workRaw = r.work_item ?? r.work_item_id
+  let itemId = nestedId(workRaw) || ''
+  if (workRaw && typeof workRaw === 'object') {
+    const nested = workRaw as Record<string, unknown>
+    const key = String(nested.work_item_id ?? nested.key ?? '')
+    if (key) itemId = key
+  } else if (typeof r.work_item_id === 'string' && r.work_item_id) {
+    itemId = String(r.work_item_id)
+  }
   return {
     id,
-    userId: nestedId(r.user ?? r.user_id),
+    userId: nestedId(r.user ?? r.user_id ?? r.employee),
     type,
-    message: String(r.message ?? ''),
-    itemId: nestedId(r.work_item ?? r.work_item_id) || null,
+    message: String(r.message ?? r.body ?? ''),
+    itemId: itemId || null,
     createdAt: String(r.created_at ?? nowIso()),
     read: Boolean(r.is_read ?? r.read),
   }

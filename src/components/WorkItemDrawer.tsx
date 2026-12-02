@@ -4,7 +4,6 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import {
   ArrowDownUp,
   Bot,
-  Calendar,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -365,11 +364,23 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
 
   const onSpentChange = (v: string) => {
     setLogTime(v)
-    if (remainingTouched) return
     const spent = parseDuration(v)
+    if (spent != null) {
+      const start = new Date(Date.now() - spent * 60_000)
+      setLogDate(
+        `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`,
+      )
+      setLogClock(`${String(start.getHours()).padStart(2, '0')}:${String(start.getMinutes()).padStart(2, '0')}`)
+    }
+    if (remainingTouched) return
     if (item.originalEstimate != null) setLogRemaining(remainingFromEstimate(spent ?? 0))
     else if (spent != null) setLogRemaining(formatDuration(spent))
   }
+
+  const logTimeError =
+    logTime.trim() !== '' && parseDuration(logTime) === null
+      ? 'Invalid format. Use: 2w 4d 6h 45m (w = weeks, d = days, h = hours, m = minutes)'
+      : null
 
   const submitLog = () => {
     const mins = parseDuration(logTime)
@@ -1134,11 +1145,17 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
                   <div className="mb-1 text-[13px] font-semibold text-[#172B4D]">Time spent</div>
                   <input
                     autoFocus
-                    className="h-9 w-full rounded-[3px] border-2 border-[#0C66E4] px-2 text-sm text-[#172B4D] outline-none"
+                    className={`h-9 w-full rounded-[3px] border-2 px-2 text-sm text-[#172B4D] outline-none ${
+                      logTimeError ? 'border-red-500' : 'border-[#0C66E4]'
+                    }`}
                     value={logTime}
                     onChange={(e) => onSpentChange(e.target.value)}
-                    placeholder=""
+                    placeholder="2w 4d 6h 45m"
+                    aria-invalid={Boolean(logTimeError)}
                   />
+                  {logTimeError && (
+                    <p className="mt-1 text-[12px] text-red-600">{logTimeError}</p>
+                  )}
                 </div>
                 <div>
                   <div className="mb-1 flex items-center gap-1 text-[13px] font-semibold text-[#172B4D]">
@@ -1175,7 +1192,6 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
                     value={logDate}
                     onChange={(e) => setLogDate(e.target.value)}
                   />
-                  <Calendar size={16} className="shrink-0 text-slate-500" />
                   <input
                     type="time"
                     className="w-[7.5rem] border-0 bg-transparent text-sm text-[#172B4D] outline-none"
