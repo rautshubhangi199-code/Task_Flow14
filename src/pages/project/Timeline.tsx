@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import clsx from 'clsx'
 import {
   addDays,
@@ -592,13 +592,24 @@ export default function Timeline() {
 
                         <TypeIcon type={item.type} size={16} />
 
-                        <Link
-                          to={`/browse/${item.id}`}
-                          onClick={(e) => e.stopPropagation()}
-                          className="shrink-0 text-[13px] font-medium text-[#0c66e4] hover:underline"
+                        <span
+                          role="link"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setSearchParams({ selectedIssue: item.id })
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              setSearchParams({ selectedIssue: item.id })
+                            }
+                          }}
+                          className="shrink-0 cursor-pointer text-[13px] font-medium text-[#0c66e4] hover:underline"
                         >
                           {item.id}
-                        </Link>
+                        </span>
 
                         {isEditing ? (
                           <input
@@ -865,19 +876,15 @@ export default function Timeline() {
         </div>
 
         {/* 3. RIGHT JIRA WORK ITEM DETAIL DRAWER */}
-        {selectedIssueId && (() => {
-          const opened = allItems.find((i) => i.id === selectedIssueId)
-          if (!opened || (opened.type !== 'Task' && opened.type !== 'Story' && opened.type !== 'Bug')) return null
-          return (
-            <WorkItemDrawer
-              itemId={selectedIssueId}
-              onClose={() => {
-                searchParams.delete('selectedIssue')
-                setSearchParams(searchParams)
-              }}
-            />
-          )
-        })()}
+        {selectedIssueId && allItems.some((i) => i.id === selectedIssueId) && (
+          <WorkItemDrawer
+            itemId={selectedIssueId}
+            onClose={() => {
+              searchParams.delete('selectedIssue')
+              setSearchParams(searchParams)
+            }}
+          />
+        )}
       </div>
 
       {/* 4. BOTTOM VIEW SWITCHER BAR (Today, Weeks, Months, Quarters) */}
