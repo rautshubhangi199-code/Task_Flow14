@@ -3,15 +3,26 @@ import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   addMonths,
+  addYears,
   eachDayOfInterval,
   eachMonthOfInterval,
   eachWeekOfInterval,
   endOfMonth,
+  endOfQuarter,
   endOfWeek,
+  endOfYear,
   format,
+  isBefore,
   isSameDay,
+  isSameMonth,
+  isWithinInterval,
   parseISO,
   startOfMonth,
+  startOfQuarter,
+  startOfWeek,
+  startOfYear,
+  subMonths,
+  subWeeks,
 } from 'date-fns'
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, FileSpreadsheet, Filter, RotateCcw, Search, Settings, Share2, Table2, X } from 'lucide-react'
 import { useStore } from '../../store/useStore'
@@ -148,6 +159,69 @@ function inBucket(date: string, b: { start: Date; end: Date }) {
   return d >= b.start && d <= b.end
 }
 
+function monthGrid(month: Date) {
+  const start = startOfWeek(startOfMonth(month), { weekStartsOn: 1 })
+  const end = endOfWeek(endOfMonth(month), { weekStartsOn: 1 })
+  return eachDayOfInterval({ start, end })
+}
+
+const RANGE_PRESETS: { label: string; range: () => { from: string; to: string } }[] = [
+  {
+    label: 'Today',
+    range: () => {
+      const t = ymd(new Date())
+      return { from: t, to: t }
+    },
+  },
+  {
+    label: 'Current week',
+    range: () => ({
+      from: ymd(startOfWeek(new Date(), { weekStartsOn: 1 })),
+      to: ymd(endOfWeek(new Date(), { weekStartsOn: 1 })),
+    }),
+  },
+  {
+    label: 'Current month',
+    range: () => ({ from: ymd(startOfMonth(new Date())), to: ymd(endOfMonth(new Date())) }),
+  },
+  {
+    label: 'Current quarter',
+    range: () => ({ from: ymd(startOfQuarter(new Date())), to: ymd(endOfQuarter(new Date())) }),
+  },
+  {
+    label: 'Current year',
+    range: () => ({ from: ymd(startOfYear(new Date())), to: ymd(endOfYear(new Date())) }),
+  },
+  {
+    label: 'Previous week',
+    range: () => {
+      const d = subWeeks(new Date(), 1)
+      return { from: ymd(startOfWeek(d, { weekStartsOn: 1 })), to: ymd(endOfWeek(d, { weekStartsOn: 1 })) }
+    },
+  },
+  {
+    label: 'Previous month',
+    range: () => {
+      const d = subMonths(new Date(), 1)
+      return { from: ymd(startOfMonth(d)), to: ymd(endOfMonth(d)) }
+    },
+  },
+  {
+    label: 'Previous 3 months',
+    range: () => ({
+      from: ymd(startOfMonth(subMonths(new Date(), 3))),
+      to: ymd(endOfMonth(subMonths(new Date(), 1))),
+    }),
+  },
+  {
+    label: 'Previous quarter',
+    range: () => {
+      const d = subMonths(startOfQuarter(new Date()), 1)
+      return { from: ymd(startOfQuarter(d)), to: ymd(endOfQuarter(d)) }
+    },
+  },
+]
+
 export default function Worklog() {
   const project = useProject()
   const navigate = useNavigate()
@@ -195,6 +269,12 @@ export default function Worklog() {
     entries: { id: string; summary: string; type: WorkItem['type']; originalEstimate: number | null; minutes: number }[]
   } | null>(null)
   const timePopupRef = useRef<HTMLDivElement>(null)
+  const [rangeOpen, setRangeOpen] = useState(false)
+  const [rangePick, setRangePick] = useState<{ start: string | null; end: string | null }>({ start: null, end: null })
+  const [calMonth, setCalMonth] = useState(() => startOfMonth(new Date()))
+  const [rangePos, setRangePos] = useState({ top: 0, left: 0 })
+  const rangeWrapRef = useRef<HTMLDivElement>(null)
+  const rangePanelRef = useRef<HTMLDivElement>(null)
 
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const projectItems = useMemo(
@@ -356,6 +436,72 @@ export default function Worklog() {
     const to = addMonths(parseDay(draft.to), dir)
     patchDraft({ from: ymd(from), to: ymd(to) })
   }
+
+  const openRangePicker = () => {
+    const el = rangeWrapRef.current
+    if (el) {
+      const rect = el.getBoundingClientRect()
+      const width = 620
+      const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)
+      setRangePos({ top: rect.bottom + 4, left })
+    }
+    setRangePick({ start: draft.from, end: draft.to })
+    setCalMonth(startOfMonth(parseDay(draft.from)))
+    setRangeOpen((o) => !o)
+  }
+
+  const applyRange = (from: string, to: string, close = true) => {
+    const a = from <= to ? from : to
+    const b = from <= to ? to : from
+    patchDraft({ from: a, to: b })
+    setRangePick({ start: a, end: b })
+    if (close) setRangeOpen(false)
+  }
+
+  const onDayClick = (day: Date) => {
+    const key = ymd(day)
+    if (!rangePick.start || (rangePick.start && rangePick.end)) {
+      setRangePick({ start: key, end: null })
+      return
+    }
+    if (isBefore(day, parseDay(rangePick.start))) {
+      applyRange(key, rangePick.start, false)
+      return
+    }
+    applyRange(rangePick.start, key, false)
+  }
+
+  const dayInSelectedRange = (day: Date) => {
+    if (!rangePick.start) return false
+    const start = parseDay(rangePick.start)
+    if (!rangePick.end) return isSameDay(day, start)
+    const end = parseDay(rangePick.end)
+    const a = isBefore(start, end) ? start : end
+    const b = isBefore(start, end) ? end : start
+    return isWithinInterval(day, { start: a, end: b })
+  }
+
+  useEffect(() => {
+    if (!rangeOpen) return
+    const onDown = (ev: MouseEvent) => {
+      const t = ev.target as Node
+      if (rangeWrapRef.current?.contains(t)) return
+      if (rangePanelRef.current?.contains(t)) return
+      setRangeOpen(false)
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setRangeOpen(false)
+    }
+    const t = window.setTimeout(() => {
+      document.addEventListener('mousedown', onDown)
+      document.addEventListener('keydown', onKey)
+    }, 0)
+    return () => {
+      window.clearTimeout(t)
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [rangeOpen])
 
   const exportCsv = () => {
     const headers = [
@@ -646,15 +792,21 @@ export default function Worklog() {
             ))}
           </select>
         </div>
-        <div>
+        <div className="relative" ref={rangeWrapRef}>
           <div className={jiraLabel}>Date range</div>
           <div className="flex h-8 items-center rounded-[3px] border border-[#dfe1e6] bg-white text-[13px]">
             <button type="button" className="px-1.5 text-[#42526e] hover:bg-[#f4f5f7]" onClick={() => shiftRange(-1)} aria-label="Previous range">
               <ChevronLeft size={16} />
             </button>
-            <input type="date" className="w-[118px] border-0 bg-transparent text-[13px] outline-none" value={draft.from} onChange={(e) => patchDraft({ from: e.target.value })} />
-            <span className="px-1 text-[#6b778c]">→</span>
-            <input type="date" className="w-[118px] border-0 bg-transparent text-[13px] outline-none" value={draft.to} onChange={(e) => patchDraft({ to: e.target.value })} />
+            <button
+              type="button"
+              className="min-w-[210px] flex-1 px-1 text-left text-[13px] text-[#172b4d] hover:bg-[#f4f5f7]"
+              onClick={openRangePicker}
+            >
+              {format(parseDay(draft.from), 'MM/dd/yyyy')}
+              <span className="px-1 text-[#6b778c]">→</span>
+              {format(parseDay(draft.to), 'MM/dd/yyyy')}
+            </button>
             <button type="button" className="px-1.5 text-[#42526e] hover:bg-[#f4f5f7]" onClick={() => shiftRange(1)} aria-label="Next range">
               <ChevronRight size={16} />
             </button>
@@ -851,6 +1003,101 @@ export default function Worklog() {
           entries
         </label>
       </div>
+
+      {rangeOpen &&
+        createPortal(
+          <div
+            ref={rangePanelRef}
+            className="fixed z-[220] flex overflow-hidden rounded-[3px] border border-[#dfe1e6] bg-white shadow-[0_8px_16px_rgba(9,30,66,0.25)]"
+            style={{ top: rangePos.top, left: rangePos.left }}
+          >
+            <div className="w-[148px] shrink-0 border-r border-[#dfe1e6] py-2">
+              {RANGE_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className="block w-full px-3 py-1.5 text-left text-[13px] text-[#172b4d] hover:bg-[#deebff] hover:text-[#0052cc]"
+                  onClick={() => {
+                    const r = p.range()
+                    applyRange(r.from, r.to)
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div className="p-3">
+              <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-0.5">
+                  <button type="button" className="rounded p-1 text-[#42526e] hover:bg-[#f4f5f7]" onClick={() => setCalMonth((m) => addYears(m, -1))} aria-label="Previous year">
+                    <span className="inline-flex"><ChevronLeft size={14} /><ChevronLeft size={14} className="-ml-2" /></span>
+                  </button>
+                  <button type="button" className="rounded p-1 text-[#42526e] hover:bg-[#f4f5f7]" onClick={() => setCalMonth((m) => addMonths(m, -1))} aria-label="Previous month">
+                    <ChevronLeft size={16} />
+                  </button>
+                </div>
+                <div className="flex items-center gap-0.5">
+                  <button type="button" className="rounded p-1 text-[#42526e] hover:bg-[#f4f5f7]" onClick={() => setCalMonth((m) => addMonths(m, 1))} aria-label="Next month">
+                    <ChevronRight size={16} />
+                  </button>
+                  <button type="button" className="rounded p-1 text-[#42526e] hover:bg-[#f4f5f7]" onClick={() => setCalMonth((m) => addYears(m, 1))} aria-label="Next year">
+                    <span className="inline-flex"><ChevronRight size={14} /><ChevronRight size={14} className="-ml-2" /></span>
+                  </button>
+                </div>
+              </div>
+              <div className="flex gap-6">
+                {[calMonth, addMonths(calMonth, 1)].map((month) => {
+                  const days = monthGrid(month)
+                  const start = rangePick.start ? parseDay(rangePick.start) : null
+                  const end = rangePick.end ? parseDay(rangePick.end) : null
+                  return (
+                    <div key={month.toISOString()} className="w-[224px]">
+                      <div className="mb-2 text-center text-[13px] font-semibold text-[#172b4d]">{format(month, 'MMM yyyy')}</div>
+                      <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium text-[#6b778c]">
+                        {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => (
+                          <div key={d} className="py-1">{d}</div>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-7 text-center text-[13px]">
+                        {days.map((day) => {
+                          const inMonth = isSameMonth(day, month)
+                          const selected = dayInSelectedRange(day)
+                          const rangeStart = start && end ? (isBefore(start, end) ? start : end) : start
+                          const rangeEnd = start && end ? (isBefore(start, end) ? end : start) : end
+                          const isEdgeStart = Boolean(rangeStart && isSameDay(day, rangeStart))
+                          const isEdgeEnd = Boolean(rangeEnd && isSameDay(day, rangeEnd))
+                          const edge = isEdgeStart || isEdgeEnd || (selected && !rangeEnd)
+                          const span = Boolean(selected && rangeStart && rangeEnd && !isSameDay(rangeStart, rangeEnd))
+                          return (
+                            <button
+                              key={day.toISOString()}
+                              type="button"
+                              title={ymd(day)}
+                              onClick={() => onDayClick(day)}
+                              className={clsx(
+                                'relative flex h-8 w-full items-center justify-center text-[13px]',
+                                !inMonth && !selected && 'text-[#c1c7d0]',
+                                inMonth && !selected && 'text-[#172b4d] hover:bg-[#ebecf0]',
+                                selected && !edge && 'bg-[#4c9aff] text-white',
+                                edge && 'bg-[#0c66e4] font-semibold text-white',
+                                edge && !span && 'rounded-[3px]',
+                                span && isEdgeStart && 'rounded-l-[3px]',
+                                span && isEdgeEnd && 'rounded-r-[3px]',
+                              )}
+                            >
+                              {format(day, 'd')}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {timePopup &&
         createPortal(
