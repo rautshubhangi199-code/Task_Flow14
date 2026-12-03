@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   addMonths,
@@ -12,7 +13,7 @@ import {
   parseISO,
   startOfMonth,
 } from 'date-fns'
-import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, FileSpreadsheet, Filter, RotateCcw, Settings, Share2, Table2, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, FileSpreadsheet, Filter, RotateCcw, Search, Settings, Share2, Table2, X } from 'lucide-react'
 import { useStore } from '../../store/useStore'
 import { useCurrentUser } from '../../store/hooks'
 import { useProject } from './projectContext'
@@ -188,6 +189,12 @@ export default function Worklog() {
   const [shareMsg, setShareMsg] = useState('')
   const [saveName, setSaveName] = useState('')
   const [saving, setSaving] = useState(false)
+  const [timePopup, setTimePopup] = useState<{
+    x: number
+    y: number
+    entries: { id: string; summary: string; type: WorkItem['type']; originalEstimate: number | null; minutes: number }[]
+  } | null>(null)
+  const timePopupRef = useRef<HTMLDivElement>(null)
 
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const projectItems = useMemo(
@@ -415,6 +422,83 @@ export default function Worklog() {
     setLogErr('')
     setLogOpen(true)
   }
+
+  const resolveWorkItem = (itemId: string) =>
+    byId.get(itemId) ||
+    items.find((i) => i.id === itemId) ||
+    items.find((i) => {
+      const tail = i.id.match(/(\d+)$/)?.[1]
+      return tail != null && (tail === String(itemId) || itemId.endsWith(`-${tail}`) || itemId.endsWith(tail))
+    })
+
+  const openTimePopup = (
+    e: ReactMouseEvent<HTMLElement>,
+    r: {
+      catKey: string
+      grpKey: string
+      secKey: string
+      isSubtotal?: boolean
+    },
+    bucket: { key: string; start: Date; end: Date } | null,
+  ) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (r.isSubtotal) return
+    const matching = filteredLogs.filter((w) => {
+      const cat = dimMeta(applied.categorize, w, byId, projects, users, sprints)
+      const grp = dimMeta(applied.groupBy, w, byId, projects, users, sprints)
+      const sec = dimMeta(applied.secondary, w, byId, projects, users, sprints)
+      if (cat.key !== r.catKey || grp.key !== r.grpKey || sec.key !== r.secKey) return false
+      if (bucket && !inBucket(w.date, bucket)) return false
+      return true
+    })
+    const byItem = new Map<string, number>()
+    for (const w of matching) {
+      const resolved = resolveWorkItem(w.itemId)
+      const key = resolved?.id ?? w.itemId
+      byItem.set(key, (byItem.get(key) ?? 0) + (w.minutes ?? 0))
+    }
+    const entries = [...byItem.entries()]
+      .map(([id, minutes]) => {
+        const item = resolveWorkItem(id)
+        return {
+          id: item?.id ?? id,
+          summary: item?.summary ?? id,
+          type: item?.type ?? ('Task' as WorkItem['type']),
+          originalEstimate: item?.originalEstimate ?? null,
+          minutes,
+        }
+      })
+      .filter((row) => row.minutes > 0)
+      .sort((a, b) => b.minutes - a.minutes)
+    if (!entries.length) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const width = 420
+    const x = Math.min(rect.left, window.innerWidth - width - 12)
+    setTimePopup({ x: Math.max(8, x), y: rect.bottom + 6, entries })
+  }
+
+  useEffect(() => {
+    if (!timePopup) return
+    const onDown = (ev: MouseEvent) => {
+      if (timePopupRef.current && !timePopupRef.current.contains(ev.target as Node)) {
+        setTimePopup(null)
+      }
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setTimePopup(null)
+    }
+    // Delay so the opening click does not immediately close the popup.
+    const t = window.setTimeout(() => {
+      document.addEventListener('mousedown', onDown)
+      document.addEventListener('keydown', onKey)
+    }, 0)
+    return () => {
+      window.clearTimeout(t)
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [timePopup])
 
   const submitLog = () => {
     const mins = parseDuration(logTime)
@@ -688,24 +772,43 @@ export default function Worklog() {
                 <td className={clsx('sticky left-[160px] z-10 px-3 py-2.5 text-left', r.isSubtotal ? 'bg-[#f3e8ff]' : 'bg-white')}>{r.grp}</td>
                 {showSecondary && <td className={clsx('px-3 py-2.5 text-left', r.isSubtotal ? 'bg-[#f3e8ff]' : 'bg-white')}>{r.sec}</td>}
                 <td className={clsx('sticky left-[320px] z-10 px-3 py-2.5 text-center font-medium', r.isSubtotal ? 'bg-[#e9d5ff]' : 'bg-[#f3e8ff]')}>
-                  {fmtCell(r.total)}
+                  {!r.isSubtotal && r.total ? (
+                    <button
+                      type="button"
+                      className="font-medium text-[#0c66e4] hover:underline"
+                      onClick={(e) => openTimePopup(e, r, null)}
+                    >
+                      {fmtCell(r.total)}
+                    </button>
+                  ) : (
+                    fmtCell(r.total)
+                  )}
                 </td>
-                {buckets.map((b) => (
-                  <td
-                    key={b.key}
-                    className={clsx(
-                      'px-1 py-2.5 text-center',
-                      r.isSubtotal ? 'bg-[#f3e8ff]' : 'cursor-pointer bg-white',
-                      !r.isSubtotal && todayBucket?.key === b.key && 'bg-[#deebff] shadow-[inset_0_0_0_2px_#4c9aff]',
-                    )}
-                    onClick={() => {
-                      if (r.isSubtotal) return
-                      openLog(applied.period === 'day' ? b.key : ymd(b.start))
-                    }}
-                  >
-                    {fmtCell(r.days[b.key] ?? 0)}
-                  </td>
-                ))}
+                {buckets.map((b) => {
+                  const mins = r.days[b.key] ?? 0
+                  return (
+                    <td
+                      key={b.key}
+                      className={clsx(
+                        'px-1 py-2.5 text-center',
+                        r.isSubtotal ? 'bg-[#f3e8ff]' : 'bg-white',
+                        !r.isSubtotal && todayBucket?.key === b.key && 'bg-[#deebff] shadow-[inset_0_0_0_2px_#4c9aff]',
+                      )}
+                    >
+                      {!r.isSubtotal && mins ? (
+                        <button
+                          type="button"
+                          className="font-medium text-[#0c66e4] hover:underline"
+                          onClick={(e) => openTimePopup(e, r, b)}
+                        >
+                          {fmtCell(mins)}
+                        </button>
+                      ) : (
+                        fmtCell(mins)
+                      )}
+                    </td>
+                  )
+                })}
               </tr>
             ))}
             {pageDetail.length === 0 && (
@@ -748,6 +851,63 @@ export default function Worklog() {
           entries
         </label>
       </div>
+
+      {timePopup &&
+        createPortal(
+          <div
+            ref={timePopupRef}
+            className="fixed z-[200] w-[420px] overflow-hidden rounded-[3px] border border-[#dfe1e6] bg-white shadow-[0_8px_16px_rgba(9,30,66,0.25)]"
+            style={{ left: timePopup.x, top: timePopup.y }}
+          >
+            <table className="w-full border-collapse text-[13px]">
+              <thead>
+                <tr className="border-b border-[#dfe1e6] text-left text-[12px] font-semibold text-[#6b778c]">
+                  <th className="px-3 py-2 font-semibold">Issue</th>
+                  <th className="w-[88px] px-2 py-2 text-right font-semibold">Work log</th>
+                  <th className="w-[88px] px-3 py-2 text-right font-semibold">Orig. est.</th>
+                </tr>
+              </thead>
+              <tbody>
+                {timePopup.entries.map((entry) => (
+                  <tr key={entry.id} className="border-b border-[#ebecf0] last:border-b-0">
+                    <td className="px-3 py-2">
+                      <Link
+                        to={`/browse/${entry.id}`}
+                        className="inline-flex max-w-[240px] items-center gap-1.5 text-[#0c66e4] hover:underline"
+                        onClick={() => setTimePopup(null)}
+                      >
+                        <TypeIcon type={entry.type} size={14} />
+                        <span className="truncate font-medium">
+                          {entry.id}: {entry.summary}
+                        </span>
+                      </Link>
+                    </td>
+                    <td className="px-2 py-2 text-right font-semibold text-[#0c66e4]">{formatDuration(entry.minutes)}</td>
+                    <td className="px-3 py-2 text-right text-[#172b4d]">
+                      {entry.originalEstimate ? formatDuration(entry.originalEstimate) : ''}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="border-t border-[#dfe1e6] px-3 py-2">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0c66e4] hover:underline"
+                onClick={() => {
+                  const keys = timePopup.entries.map((e) => e.id)
+                  setTimePopup(null)
+                  const jql = `key in (${keys.join(', ')})`
+                  navigate(`/filters/all?jql=${encodeURIComponent(jql)}`)
+                }}
+              >
+                <Search size={14} />
+                Show in issue viewer
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       <Modal
         open={saving}

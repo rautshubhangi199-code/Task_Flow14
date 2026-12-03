@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import clsx from 'clsx'
 import {
@@ -32,6 +32,7 @@ import {
 import { useAccessibleProjects, useCurrentUser } from '../../store/hooks'
 import { useUi } from '../../store/uiStore'
 import { Modal } from '../../components/ui'
+import { loadWorkTypeLayouts, saveWorkTypeLayoutsForProject } from '../../lib/workTypeLayout'
 import type { IssueType } from '../../types'
 
 interface FieldItem {
@@ -246,10 +247,27 @@ export default function SpaceWorkTypes() {
     DEFAULT_CONFIGS[initialType] ? initialType : 'Task',
   )
 
-  // Store layout configurations per work type
+  // Store layout configurations per work type (persisted per space on save)
   const [configs, setConfigs] = useState(() => JSON.parse(JSON.stringify(DEFAULT_CONFIGS)))
   const [hasChanges, setHasChanges] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+
+  useEffect(() => {
+    const saved = loadWorkTypeLayouts(project.id) ?? loadWorkTypeLayouts(project.key)
+    if (!saved) {
+      setConfigs(JSON.parse(JSON.stringify(DEFAULT_CONFIGS)))
+      setHasChanges(false)
+      return
+    }
+    setConfigs(() => {
+      const next = JSON.parse(JSON.stringify(DEFAULT_CONFIGS)) as typeof DEFAULT_CONFIGS
+      for (const t of Object.keys(saved) as IssueType[]) {
+        if (saved[t] && next[t]) next[t] = { ...next[t], ...saved[t] }
+      }
+      return next
+    })
+    setHasChanges(false)
+  }, [project.id, project.key])
 
   // Modals state
   const [workflowModalOpen, setWorkflowModalOpen] = useState(false)
@@ -295,8 +313,12 @@ export default function SpaceWorkTypes() {
   }
 
   const handleSaveChanges = () => {
+    const prev =
+      loadWorkTypeLayouts(project.id) ??
+      loadWorkTypeLayouts(project.key) ??
+      {}
+    saveWorkTypeLayoutsForProject(project, { ...prev, [activeType]: configs[activeType] })
     setHasChanges(false)
-    showToast(`Configuration saved for ${activeType}`)
   }
 
   const handleCreateField = (e: React.FormEvent) => {

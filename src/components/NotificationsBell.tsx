@@ -58,13 +58,6 @@ export function NotificationsBell() {
   useEffect(() => {
     if (!meId) return
     void notificationService.list(meId).catch(() => {})
-    const onFocus = () => { void notificationService.list(meId).catch(() => {}) }
-    window.addEventListener('focus', onFocus)
-    const t = window.setInterval(() => { void notificationService.list(meId).catch(() => {}) }, 15000)
-    return () => {
-      window.removeEventListener('focus', onFocus)
-      window.clearInterval(t)
-    }
   }, [meId])
 
   const mine = useMemo(() => {

@@ -8,6 +8,7 @@ import { useUi } from '../store/uiStore'
 import { commentService, workItemService, worklogService } from '../services/api'
 import { LINK_TYPES, PRIORITIES, TEAMS, type IssueType, type LinkType, type Priority, type WorkItem } from '../types'
 import { ALLOWED_PARENTS, findEpicAncestor, fmtDate, formatDuration, isDone, parseDuration, timeAgo, todayStr } from '../lib/utils'
+import { useWorkTypeFieldVisible } from '../lib/workTypeLayout'
 import { canCreateWorkItems } from '../lib/permissions'
 import { Avatar, Dropdown, EmptyState, MenuItem, PriorityIcon, ProgressBar, StatusBadge, Tabs, TypeIcon } from '../components/ui'
 import { StatusDropdown } from '../components/StatusDropdown'
@@ -85,6 +86,7 @@ function Detail({ item }: { item: WorkItem }) {
   const children = allItems.filter((i) => i.parentId === item.id)
   const members = users.filter((u) => project.memberIds.includes(u.id) || project.leadId === u.id)
   const update = (patch: Partial<WorkItem>) => workItemService.update(item.id, patch)
+  const showOriginalEstimate = useWorkTypeFieldVisible(item.projectId, item.type, 'original-estimate', project?.key)
 
   const [title, setTitle] = useState(item.summary)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -588,9 +590,11 @@ function Detail({ item }: { item: WorkItem }) {
             <Field label="Story points">
               <CommitInput value={item.storyPoints?.toString() ?? ''} placeholder="None" validate={(v) => (v && (isNaN(Number(v)) || Number(v) < 0) ? 'Enter a positive number' : null)} onCommit={(v) => update({ storyPoints: v ? Number(v) : null })} />
             </Field>
-            <Field label="Original estimate">
-              <CommitInput value={item.originalEstimate ? formatDuration(item.originalEstimate) : ''} placeholder="e.g. 1d 4h" validate={(v) => (v && parseDuration(v) === null ? 'Use a format like 2d 4h 30m' : null)} onCommit={(v) => update({ originalEstimate: v ? parseDuration(v) : null })} />
-            </Field>
+            {showOriginalEstimate && (
+              <Field label="Original estimate">
+                <CommitInput value={item.originalEstimate ? formatDuration(item.originalEstimate) : ''} placeholder="e.g. 1d 4h" validate={(v) => (v && parseDuration(v) === null ? 'Use a format like 2d 4h 30m' : null)} onCommit={(v) => update({ originalEstimate: v ? parseDuration(v) : null })} />
+              </Field>
+            )}
             <Field label="Time tracking">
               <ProgressBar value={item.originalEstimate ? (totalLogged / item.originalEstimate) * 100 : totalLogged ? 100 : 0} color={item.originalEstimate && totalLogged > item.originalEstimate ? 'bg-amber-500' : 'bg-brand-600'} />
               <div className="mt-0.5 text-xs text-slate-500">{formatDuration(totalLogged)} logged{item.originalEstimate ? ` of ${formatDuration(item.originalEstimate)}` : ''}{childLogged ? ' (incl. children)' : ''}</div>

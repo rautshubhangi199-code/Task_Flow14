@@ -649,6 +649,10 @@ export const filterService = {
   list: (_userId?: string) => ok(st().savedFilters),
 }
 
+let notificationListInflight: Promise<ReturnType<typeof st>['notifications']> | null = null
+let notificationListAt = 0
+const NOTIFICATION_LIST_TTL_MS = 12_000
+
 export const notificationService = {
   markRead: (id: string) => {
     st().markNotificationRead(id)
@@ -664,6 +668,66 @@ export const notificationService = {
   list: async (_userId?: string) => {
     const uid = _userId ?? st().currentUserId
     if (!uid) return st().notifications
+    const now = Date.now()
+    if (notificationListInflight && now - notificationListAt < NOTIFICATION_LIST_TTL_MS) {
+      return notificationListInflight
+    }
+    notificationListAt = now
+    notificationListInflight = notificationServiceFetchList(uid).finally(() => {
+      // Keep the shared promise briefly so burst callers reuse it; then allow refresh.
+      window.setTimeout(() => {
+        if (Date.now() - notificationListAt >= NOTIFICATION_LIST_TTL_MS) notificationListInflight = null
+      }, NOTIFICATION_LIST_TTL_MS)
+    })
+    return notificationListInflight
+  },
+  create: (userId: string, workItemId: string | null, message: string, eventType: string) => {
+    const type = eventType.includes('status')
+      ? 'status' as const
+      : eventType.includes('comment')
+        ? 'comment' as const
+        : eventType.includes('overdue')
+          ? 'overdue' as const
+          : eventType.includes('due')
+            ? 'due' as const
+            : 'assigned' as const
+    const localId = `n-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`
+    const exists = st().notifications.some(
+      (n) => n.type === type && n.userId === userId && n.itemId === workItemId && !n.read,
+    )
+    if (!exists) {
+      useStore.setState({
+        notifications: [
+          {
+            id: localId,
+            userId,
+            type,
+            message,
+            itemId: workItemId,
+            createdAt: new Date().toISOString(),
+            read: false,
+          },
+          ...st().notifications,
+        ],
+      })
+    }
+    fire(async () => {
+      const userPk = (await apiUserId(userId)) ?? num(userId)
+      const itemPk = workItemId ? await apiWorkItemPk(workItemId) : undefined
+      await http.post(API_ENDPOINTS.POST_create_notification, {
+        user: userPk ?? userId,
+        work_item: itemPk ?? (workItemId ? num(workItemId) ?? workItemId : null),
+        work_item_id: workItemId,
+        message,
+        event_type: eventType || type,
+        is_read: false,
+      })
+    })
+    return ok(undefined)
+  },
+}
+
+async function notificationServiceFetchList(uid: string) {
     const users = st().users
     const me = users.find((u) => u.id === uid)
     const mePk = pkOf('user', uid) ?? num(uid) ?? null
@@ -685,28 +749,16 @@ export const notificationService = {
       const apiUid = (await apiUserId(uid)) ?? mePk ?? num(uid) ?? uid
       if (typeof apiUid === 'number') rememberPk('user', uid, apiUid)
 
-      const projectIds = st().projects
-        .map((p) => num(p.id) ?? pkOf('project', p.id))
-        .filter((id): id is number => id != null && Number.isFinite(id))
-
-      const [notifRaw, assignedRaw, ...projectItemRaws] = await Promise.all([
+      const [notifRaw, assignedRaw] = await Promise.all([
         http.get(API_ENDPOINTS.GET_all_notifications, { user_id: apiUid }).catch(() =>
           http.get(API_ENDPOINTS.GET_all_notifications).catch(() => []),
         ),
         http.get(API_ENDPOINTS.GET_assigned_to_me, { user_id: apiUid }).catch(() =>
           http.get(API_ENDPOINTS.GET_assigned_to_me, { employee: apiUid }).catch(() => []),
         ),
-        ...projectIds.map((project_id) =>
-          http.get(API_ENDPOINTS.GET_all_work_items, { project_id }).catch(() => []),
-        ),
       ])
 
-      const fromAssignedApi = workItemListRows(assignedRaw).map((row) => mapWorkItem(row))
-      const fromProjects = projectItemRaws.flatMap((raw) => workItemListRows(raw).map((row) => mapWorkItem(row)))
-      const assignedFromProjects = fromProjects.filter(
-        (i) => isMe(i.assigneeId) || String(i.assigneeId) === String(apiUid),
-      )
-      const assignedMapped = [...fromAssignedApi, ...assignedFromProjects]
+      const assignedMapped = workItemListRows(assignedRaw).map((row) => mapWorkItem(row))
       if (assignedMapped.length) {
         const byItem = new Map(st().items.map((i) => [i.id, i]))
         for (const item of assignedMapped) {
@@ -808,51 +860,6 @@ export const notificationService = {
       useStore.setState({ notifications: next })
       return next
     }
-  },
-  create: (userId: string, workItemId: string | null, message: string, eventType: string) => {
-    const type = eventType.includes('status')
-      ? 'status' as const
-      : eventType.includes('comment')
-        ? 'comment' as const
-        : eventType.includes('overdue')
-          ? 'overdue' as const
-          : eventType.includes('due')
-            ? 'due' as const
-            : 'assigned' as const
-    const localId = `n-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`
-    const exists = st().notifications.some(
-      (n) => n.type === type && n.userId === userId && n.itemId === workItemId && !n.read,
-    )
-    if (!exists) {
-      useStore.setState({
-        notifications: [
-          {
-            id: localId,
-            userId,
-            type,
-            message,
-            itemId: workItemId,
-            createdAt: new Date().toISOString(),
-            read: false,
-          },
-          ...st().notifications,
-        ],
-      })
-    }
-    fire(async () => {
-      const userPk = (await apiUserId(userId)) ?? num(userId)
-      const itemPk = workItemId ? await apiWorkItemPk(workItemId) : undefined
-      await http.post(API_ENDPOINTS.POST_create_notification, {
-        user: userPk ?? userId,
-        work_item: itemPk ?? (workItemId ? num(workItemId) ?? workItemId : null),
-        work_item_id: workItemId,
-        message,
-        event_type: eventType || type,
-        is_read: false,
-      })
-    })
-    return ok(undefined)
-  },
 }
 
 export const personalSettingsService = {

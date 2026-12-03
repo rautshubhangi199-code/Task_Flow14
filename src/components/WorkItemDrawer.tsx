@@ -33,6 +33,7 @@ import { useUi } from '../store/uiStore'
 import { commentService, workItemService, worklogService } from '../services/api'
 import { LINK_TYPES, PRIORITIES, STATUSES, type LinkType, type Priority, type Status } from '../types'
 import { ALLOWED_PARENTS, findEpicAncestor, formatDuration, isDone, parseDuration, timeAgo, todayStr } from '../lib/utils'
+import { useWorkTypeFieldVisible } from '../lib/workTypeLayout'
 import { Avatar, Dropdown, MenuItem, PriorityIcon, ProgressBar, TypeIcon } from './ui'
 import { StatusDropdown } from './StatusDropdown'
 
@@ -181,6 +182,13 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  const showOriginalEstimate = useWorkTypeFieldVisible(
+    item?.projectId,
+    item?.type,
+    'original-estimate',
+    project?.key,
+  )
 
   if (!item) return null
 
@@ -761,40 +769,44 @@ export function WorkItemDrawer({ itemId, onClose }: WorkItemDrawerProps) {
           </button>
         </div>
 
-        <section className="mt-5">
-          <button type="button" onClick={() => setKeyOpen((o) => !o)} className="flex items-center gap-1 text-[15px] font-semibold text-slate-900">
-            {keyOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-            Key details
-          </button>
-          {keyOpen && (
-            <div className="mt-3 space-y-3 pl-1">
-              <div>
-                <div className="text-[13px] font-medium text-slate-800">Original estimate</div>
-                {estimateEdit ? (
-                  <input
-                    autoFocus
-                    className="mt-0.5 w-full rounded border border-blue-400 px-1 py-0.5 text-sm outline-none"
-                    placeholder="e.g. 1d 4h"
-                    value={estimateText}
-                    onChange={(e) => setEstimateText(e.target.value)}
-                    onBlur={saveEstimate}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') saveEstimate()
-                      if (e.key === 'Escape') setEstimateEdit(false)
-                    }}
-                  />
-                ) : (
-                  <button type="button" className="mt-0.5 text-left text-sm text-slate-400 hover:underline" onClick={() => setEstimateEdit(true)}>
-                    {item.originalEstimate ? formatDuration(item.originalEstimate) : 'Add estimate'}
-                  </button>
+        {(showOriginalEstimate || logs.length > 0) && (
+          <section className="mt-5">
+            <button type="button" onClick={() => setKeyOpen((o) => !o)} className="flex items-center gap-1 text-[15px] font-semibold text-slate-900">
+              {keyOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              Key details
+            </button>
+            {keyOpen && (
+              <div className="mt-3 space-y-3 pl-1">
+                {showOriginalEstimate && (
+                  <div>
+                    <div className="text-[13px] font-medium text-slate-800">Original estimate</div>
+                    {estimateEdit ? (
+                      <input
+                        autoFocus
+                        className="mt-0.5 w-full rounded border border-blue-400 px-1 py-0.5 text-sm outline-none"
+                        placeholder="e.g. 1d 4h"
+                        value={estimateText}
+                        onChange={(e) => setEstimateText(e.target.value)}
+                        onBlur={saveEstimate}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') saveEstimate()
+                          if (e.key === 'Escape') setEstimateEdit(false)
+                        }}
+                      />
+                    ) : (
+                      <button type="button" className="mt-0.5 text-left text-sm text-slate-400 hover:underline" onClick={() => setEstimateEdit(true)}>
+                        {item.originalEstimate ? formatDuration(item.originalEstimate) : 'Add estimate'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {logs.length > 0 && (
+                  <div className="text-xs text-slate-500">{formatDuration(logs.reduce((a, w) => a + w.minutes, 0))} logged</div>
                 )}
               </div>
-              {logs.length > 0 && (
-                <div className="text-xs text-slate-500">{formatDuration(logs.reduce((a, w) => a + w.minutes, 0))} logged</div>
-              )}
-            </div>
-          )}
-        </section>
+            )}
+          </section>
+        )}
 
         <section className="mt-5">
           <div className="text-[15px] font-semibold text-slate-900">Description</div>
